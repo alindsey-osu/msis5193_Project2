@@ -3,10 +3,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from importlib.util import find_spec
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import streamlit as st
@@ -218,11 +219,47 @@ def ask_gemini(prompt, model, key, on_text=None):
     raise ValueError("The connection closed before Gemini finished the response.")
 
 
+def ask_ollama(prompt, base_url, indexing):
+    options = {"temperature": 0}
+    if indexing:
+        options["num_predict"] = 48
+    payload = {"model": os.getenv("OLLAMA_MODEL", "llama3.2:1b"), "stream": False,
+               "messages": [{"role": "user", "content": prompt}], "options": options}
+    request = Request(base_url.rstrip("/") + "/api/chat",
+                      data=json.dumps(payload).encode("utf-8"),
+                      headers={"Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=90 if indexing else 300) as response:
+            return json.load(response)["message"]["content"]
+    except HTTPError as error:
+        with error:
+            if error.code == 404:
+                raise ValueError(f"Ollama could not find the chat endpoint or model {payload['model']}.") from error
+            raise ValueError(f"Ollama returned HTTP {error.code}.") from error
+    except URLError as error:
+        raise ValueError("Could not reach the Ollama server. Check that Ollama is running "
+                         "and that the app can reach its address.") from error
+
+
 def show_app():
     st.title("Input to AI")
-    provider = st.selectbox("Model", ["Ollama", "Gemini"])
+    base_url = os.getenv("OLLAMA_BASE_URL")
+    ollama_available = bool(base_url)
+    if not base_url:
+        base_url = "http://localhost:11434"
+        try:
+            with socket.create_connection(("localhost", 11434), timeout=0.3):
+                ollama_available = True
+        except OSError:
+            pass
+    provider = st.selectbox("Model", ["Ollama", "Gemini"], index=0 if ollama_available else 1)
     task = "Ask a question"
     if provider == "Ollama":
+        if not ollama_available:
+            st.info("Ollama needs a running model server. Start Ollama on the computer running "
+                    "this app, or set OLLAMA_BASE_URL to a server the hosted app can reach. "
+                    "You can also select Gemini and enter your own key.")
+            return
         task = st.radio("Task", ["Ask a question", "Build an abbreviation index"])
     else:
         st.caption("Your question and document text are sent to Google using your own API quota.")
@@ -254,14 +291,8 @@ def show_app():
             with st.spinner("Extracting document text…", show_time=True):
                 document = read_document(upload)
         if provider == "Ollama":
-            need_package("langchain_ollama", "langchain-ollama")
-            from langchain_ollama import ChatOllama
-            llm = ChatOllama(model="llama3.2:1b", temperature=0,
-                             num_predict=48 if indexing else None,
-                             client_kwargs={"timeout": 90} if indexing else {},
-                             base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"))
             def ask(prompt):
-                return llm.invoke(prompt).content
+                return ask_ollama(prompt, base_url, indexing)
         else:
             def ask(prompt, on_text=None):
                 return ask_gemini(prompt, model, key, on_text)
