@@ -219,30 +219,21 @@ def ask_gemini(prompt, model, key, on_text=None):
     raise ValueError("The connection closed before Gemini finished the response.")
 
 
-def ask_ollama(prompt, base_url, indexing):
-    base_url = base_url.rstrip("/")
-    cloud = base_url == "https://ollama.com"
+def ask_ollama(prompt, indexing):
     options = {"temperature": 0}
-    if indexing and not cloud:
+    if indexing:
         options["num_predict"] = 48
-    model = os.getenv("OLLAMA_MODEL") or ("gpt-oss:20b" if cloud else "llama3.2:1b")
+    model = "llama3.2:1b"
     payload = {"model": model, "stream": False,
                "messages": [{"role": "user", "content": prompt}], "options": options}
-    request = Request(base_url + "/api/chat",
+    request = Request("http://127.0.0.1:11434/api/chat",
                       data=json.dumps(payload).encode("utf-8"),
                       headers={"Content-Type": "application/json"})
-    if cloud:
-        key = os.getenv("OLLAMA_API_KEY", "").strip()
-        if not key:
-            raise ValueError("Add OLLAMA_API_KEY in the Streamlit app's Secrets settings.")
-        request.add_unredirected_header("Authorization", "Bearer " + key)
     try:
         with urlopen(request, timeout=90 if indexing else 300) as response:
             return json.load(response)["message"]["content"]
     except HTTPError as error:
         with error:
-            if cloud and error.code in (401, 403):
-                raise ValueError("Ollama Cloud denied access. Check OLLAMA_API_KEY in Streamlit Secrets.") from error
             if error.code == 404:
                 raise ValueError(f"Ollama could not find the chat endpoint or model {payload['model']}.") from error
             raise ValueError(f"Ollama returned HTTP {error.code}.") from error
@@ -253,27 +244,14 @@ def ask_ollama(prompt, base_url, indexing):
 
 def show_app():
     st.title("Input to AI")
-    base_url = os.getenv("OLLAMA_BASE_URL")
-    if not base_url and os.getenv("OLLAMA_API_KEY", "").strip():
-        base_url = "https://ollama.com"
-    ollama_available = bool(base_url)
-    if not base_url:
-        base_url = "http://localhost:11434"
-        try:
-            with socket.create_connection(("localhost", 11434), timeout=0.3):
-                ollama_available = True
-        except OSError:
-            pass
-    provider = st.selectbox("Model", ["Ollama", "Gemini"], index=0 if ollama_available else 1)
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=0.3):
+            providers = ["Ollama", "Gemini"]
+    except OSError:
+        providers = ["Gemini"]
+    provider = st.selectbox("Model", providers)
     task = "Ask a question"
     if provider == "Ollama":
-        if base_url.rstrip("/") == "https://ollama.com":
-            st.caption("Ollama Cloud processes your question and any document text using the app owner's account.")
-        if not ollama_available:
-            st.info("Ollama needs a running model server. Start Ollama on the computer running "
-                    "this app, or set OLLAMA_BASE_URL to a server the hosted app can reach. "
-                    "You can also select Gemini and enter your own key.")
-            return
         task = st.radio("Task", ["Ask a question", "Build an abbreviation index"])
     else:
         st.caption("Your question and document text are sent to Google using your own API quota.")
@@ -306,7 +284,7 @@ def show_app():
                 document = read_document(upload)
         if provider == "Ollama":
             def ask(prompt):
-                return ask_ollama(prompt, base_url, indexing)
+                return ask_ollama(prompt, indexing)
         else:
             def ask(prompt, on_text=None):
                 return ask_gemini(prompt, model, key, on_text)
