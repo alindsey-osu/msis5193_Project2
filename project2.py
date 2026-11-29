@@ -220,19 +220,29 @@ def ask_gemini(prompt, model, key, on_text=None):
 
 
 def ask_ollama(prompt, base_url, indexing):
+    base_url = base_url.rstrip("/")
+    cloud = base_url == "https://ollama.com"
     options = {"temperature": 0}
-    if indexing:
+    if indexing and not cloud:
         options["num_predict"] = 48
-    payload = {"model": os.getenv("OLLAMA_MODEL", "llama3.2:1b"), "stream": False,
+    model = os.getenv("OLLAMA_MODEL") or ("gpt-oss:20b" if cloud else "llama3.2:1b")
+    payload = {"model": model, "stream": False,
                "messages": [{"role": "user", "content": prompt}], "options": options}
-    request = Request(base_url.rstrip("/") + "/api/chat",
+    request = Request(base_url + "/api/chat",
                       data=json.dumps(payload).encode("utf-8"),
                       headers={"Content-Type": "application/json"})
+    if cloud:
+        key = os.getenv("OLLAMA_API_KEY", "").strip()
+        if not key:
+            raise ValueError("Add OLLAMA_API_KEY in the Streamlit app's Secrets settings.")
+        request.add_unredirected_header("Authorization", "Bearer " + key)
     try:
         with urlopen(request, timeout=90 if indexing else 300) as response:
             return json.load(response)["message"]["content"]
     except HTTPError as error:
         with error:
+            if cloud and error.code in (401, 403):
+                raise ValueError("Ollama Cloud denied access. Check OLLAMA_API_KEY in Streamlit Secrets.") from error
             if error.code == 404:
                 raise ValueError(f"Ollama could not find the chat endpoint or model {payload['model']}.") from error
             raise ValueError(f"Ollama returned HTTP {error.code}.") from error
@@ -244,6 +254,8 @@ def ask_ollama(prompt, base_url, indexing):
 def show_app():
     st.title("Input to AI")
     base_url = os.getenv("OLLAMA_BASE_URL")
+    if not base_url and os.getenv("OLLAMA_API_KEY", "").strip():
+        base_url = "https://ollama.com"
     ollama_available = bool(base_url)
     if not base_url:
         base_url = "http://localhost:11434"
@@ -255,6 +267,8 @@ def show_app():
     provider = st.selectbox("Model", ["Ollama", "Gemini"], index=0 if ollama_available else 1)
     task = "Ask a question"
     if provider == "Ollama":
+        if base_url.rstrip("/") == "https://ollama.com":
+            st.caption("Ollama Cloud processes your question and any document text using the app owner's account.")
         if not ollama_available:
             st.info("Ollama needs a running model server. Start Ollama on the computer running "
                     "this app, or set OLLAMA_BASE_URL to a server the hosted app can reach. "
